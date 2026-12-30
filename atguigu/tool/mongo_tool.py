@@ -31,8 +31,7 @@ create_index([("session_id", 1), ("ts", -1)]) 表示创建复合索引：
 
 import time
 
-from bson import ObjectId
-from pymongo import MongoClient, mongo_client
+from pymongo import MongoClient
 
 from atguigu.config.config import MongoConfig
 

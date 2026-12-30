@@ -48,10 +48,9 @@
 """
 
 import json
-from typing import Any
 
 from langchain.chat_models import init_chat_model
-from pymilvus import DataType, MilvusClient
+from pymilvus import DataType
 
 from atguigu.config.config import LLMConfig, MilvusConfig
 from atguigu.config.prompt import ITEM_NAME_SYSTEM_PROMPT, ITEM_NAME_USER_PROMPT_TEMPLATE
@@ -60,7 +59,7 @@ from atguigu.import_process.state import ImportGraphState
 from atguigu.tool.bgem3_embedding_tool import get_bgem3_embedding
 from atguigu.tool.json_format import json_format
 from atguigu.tool.logger import logger
-from atguigu.tool.milvus_tool import milvus_client, get_milvus_client
+from atguigu.tool.milvus_tool import get_milvus_client
 
 
 class NodeItemNameRecognition(NodeBase):

@@ -48,7 +48,6 @@ from atguigu.config.config import LLMConfig
 from atguigu.config.prompt import ANSWER_PROMPT
 from atguigu.query_process.base import NodeBase
 from atguigu.query_process.state import QueryGraphState
-from atguigu.tool.logger import logger
 from atguigu.tool.mongo_tool import save_chat_message, get_recent_message
 from atguigu.tool.task_utils import put_data
 

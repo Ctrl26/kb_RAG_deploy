@@ -32,10 +32,8 @@ node_md_img 处理完图片后得到一份 Markdown；
 Windows 的换行通常是 "\\r\\n"，Linux/Mac 通常是 "\\n"。
 如果统一成 "\\n"，后面按 "\\n" 切行时就不会在行尾多出一个 "\\r"。
 """
-import json
 import re
 from pathlib import Path
-from typing import Any
 
 from langchain_text_splitters import RecursiveCharacterTextSplitter
 

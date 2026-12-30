@@ -29,7 +29,7 @@ import time
 from abc import ABC, abstractmethod
 
 from atguigu.tool.logger import logger
-from atguigu.tool.task_utils import add_running_task, add_done_task, get_task_info, put_data, add_node_duration
+from atguigu.tool.task_utils import add_running_task, add_done_task, add_node_duration
 
 
 class NodeBase(ABC):

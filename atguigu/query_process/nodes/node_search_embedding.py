@@ -32,7 +32,6 @@
 import json
 
 from atguigu.config.config import MilvusConfig
-from atguigu.query_process import state
 from atguigu.query_process.base import NodeBase
 from atguigu.query_process.state import QueryGraphState
 from atguigu.tool.bgem3_embedding_tool import get_bgem3_embedding
