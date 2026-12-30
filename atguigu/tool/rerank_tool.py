@@ -6,7 +6,7 @@ import urllib.request
 from atguigu.config.config import RerankServiceConfig
 
 
-def text_rerank(query, documents):
+def text_rerank(query, texts):
     """对 documents 按与 query 的相关性重排。
 
     :return: [{"index": 原下标, "score": 相关性分数}, ...]（已按分数降序）
@@ -14,8 +14,8 @@ def text_rerank(query, documents):
     payload = json.dumps(
         {
             "query": query,
-            "documents": list(documents),
-            "top_n": len(documents),
+            "documents": list(texts),
+            "top_n": len(texts),
         }
     ).encode("utf-8")
     req = urllib.request.Request(
