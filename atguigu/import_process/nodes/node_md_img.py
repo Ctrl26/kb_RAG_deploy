@@ -47,7 +47,7 @@ from datetime import datetime
 from pathlib import Path
 
 from langchain.chat_models import init_chat_model
-from minio.deleteobjects import DeletedObject
+from minio.deleteobjects import DeleteObject
 
 from atguigu.config.config import LLMConfig, MinioConfig
 from atguigu.import_process.base import NodeBase
@@ -162,10 +162,10 @@ class NodeMDImg(NodeBase):
             prefix=upload_dir,
             recursive=True,
         )
-        # 删除接口要求传入 DeletedObject 对象的列表。
-        # 列表推导式把每个旧对象转换成 DeletedObject。
+        # 删除接口要求传入 DeleteObject 对象的列表。
+        # 列表推导式把每个旧对象转换成 DeleteObject。
         delete_object_list = [
-            DeletedObject(old_image.object_name)
+            DeleteObject(old_image.object_name)
             for old_image in old_image_generator
         ]
 
