@@ -1,0 +1,55 @@
+# 第三步：应用部署（前端 Nginx + 检索API + 导入API）
+# 前置：第一步的中间件已启动，网络 kb-net 已存在
+# 用法（在 deploy 目录下执行）：
+#   docker compose -f docker-compose.app.yml up -d --build
+
+services:
+  app-query:
+    container_name: kb-app-query
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    image: kb-app:latest
+    command: ["uvicorn", "atguigu.web.service.query_service:app", "--host", "0.0.0.0", "--port", "8001"]
+    env_file:
+      - ../.env
+    volumes:
+      - ../uploads:/app/uploads
+    networks: [kb-net]
+    restart: always
+
+  app-import:
+    container_name: kb-app-import
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    image: kb-app:latest
+    command: ["uvicorn", "atguigu.web.service.import_service:app", "--host", "0.0.0.0", "--port", "8000"]
+    env_file:
+      - ../.env
+    volumes:
+      - ../uploads:/app/uploads
+    depends_on:
+      - app-query
+    networks: [kb-net]
+    restart: always
+
+  nginx:
+    container_name: kb-nginx
+    image: nginx:1.27-alpine
+    ports:
+      - "8888:80"
+    volumes:
+      - ./nginx.conf:/etc/nginx/conf.d/default.conf:ro
+      - ./index.html:/usr/share/nginx/html/index.html:ro
+      - ../atguigu/web/page/chat.html:/usr/share/nginx/html/chat.html:ro
+      - ../atguigu/web/page/import.html:/usr/share/nginx/html/import.html:ro
+    depends_on:
+      - app-query
+      - app-import
+    networks: [kb-net]
+    restart: always
+
+networks:
+  kb-net:
+    external: true

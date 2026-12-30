@@ -1,0 +1,55 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>Title</title>
+</head>
+<body>
+请输入您的问题：<input type="text" id="query"> <br>
+请输入您的标识：<input type="text" id="sessionid"> <br>
+<button>点击发送请求</button>
+<div id="content">
+<!--这个标签在前端叫盒子-->
+</div>
+
+<script>
+// todo 1、前端发请求传递一个query，再传递一个session_id 两个参数到后端进行请求体接收
+const btn = document.getElementById("btn")
+btn.onclick = async function (){
+    let query = document.getElementById("query").value
+    let sessionid = document.getElementById("sessionid").value
+
+    const res = await fetch("http://localhost:8080/sse02",{
+                method:"POST",
+                headers: {
+                    'Content-Type': 'application/json',
+                },
+                body:JSON.stringify({
+                    "sessionid":sessionid,
+                    "query":query
+                })
+            })
+
+    const data = await res.json()
+    console.log(data)
+
+    const es = new EventSource(`http://localhost:8080/handlesse02?sessionid=${sessionid}`)
+
+    es.onmessage = function (e){
+        console.log(e.data)
+        const divNode = document.getElementById("content")
+        divNode.innerHTML = divNode.innerHTML + e.data + "<br>"
+
+        if(e.data === "None"){
+            es.close()
+        }
+    }
+
+}
+
+
+</script>
+
+
+</body>
+</html>

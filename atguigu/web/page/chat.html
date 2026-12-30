@@ -1,0 +1,1049 @@
+<!--
+  掌柜智库聊天页面
+
+  后端是 atguigu/web/service/query_service.py 中的 FastAPI 服务，默认运行在
+  http://127.0.0.1:8001。
+
+  页面打开时：
+  1. GET /health 检查服务是否可用；
+  2. GET /history/{sessionId} 读取最近对话并显示在页面上。
+
+  用户发送问题后：
+  1. POST /query 提交问题，服务立即返回 task_id；
+  2. JavaScript 创建 EventSource，连接 GET /stream/{task_id}；
+  3. progress 事件更新节点进度，delta 事件更新正在生成的文字；
+  4. final 事件表示输出结束，可能携带内容或图片；
+  5. error 事件展示失败原因并恢复发送按钮。
+
+  EventSource 是浏览器提供的 SSE 客户端。与 fetch 一次性拿完响应不同，
+  它能持续监听服务器发送的同一条响应，并按照 event 名称分发给不同回调。
+-->
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8"/>
+    <meta name="viewport" content="width=device-width,initial-scale=1.0"/>
+    <title>掌柜智库</title>
+    <style>
+        :root {
+            --bg: #0f172a;
+            --panel: rgba(30, 41, 59, 0.7);
+            --text: #e2e8f0;
+            --muted: #94a3b8;
+            --brand: #38bdf8;
+            --brand2: #818cf8;
+            --bubble-user: linear-gradient(135deg, #38bdf8, #818cf8);
+            --bubble-bot: rgba(15, 23, 42, 0.6);
+            --border: rgba(255, 255, 255, 0.1);
+            --shadow: 0 25px 50px -12px rgba(0, 0, 0, 0.5);
+        }
+
+        * {
+            box-sizing: border-box
+        }
+
+        body {
+            margin: 0;
+            font-family: "Segoe UI", "Microsoft YaHei", system-ui, -apple-system, Arial, sans-serif;
+            background-color: #0f172a;
+            background-image: radial-gradient(circle at 15% 50%, rgba(56, 189, 248, 0.08) 0%, transparent 50%),
+            radial-gradient(circle at 85% 30%, rgba(129, 140, 248, 0.08) 0%, transparent 50%),
+            linear-gradient(to right, rgba(255, 255, 255, 0.02) 1px, transparent 1px),
+            linear-gradient(to bottom, rgba(255, 255, 255, 0.02) 1px, transparent 1px);
+            background-size: 100% 100%, 100% 100%, 40px 40px, 40px 40px;
+            color: var(--text);
+            height: 100vh;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            padding: 18px;
+        }
+
+        .app {
+            width: 100%;
+            max-width: 980px;
+            height: min(820px, 92vh);
+            background: var(--panel);
+            backdrop-filter: blur(10px);
+            -webkit-backdrop-filter: blur(10px);
+            border: 1px solid var(--border);
+            border-radius: 16px;
+            box-shadow: var(--shadow);
+            overflow: hidden;
+            display: flex;
+            flex-direction: column;
+        }
+
+        .topbar {
+            display: flex;
+            align-items: center;
+            gap: 12px;
+            padding: 14px 18px;
+            border-bottom: 1px solid var(--border);
+            background: rgba(15, 23, 42, 0.5);
+        }
+
+        .brand {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            min-width: 240px;
+        }
+
+        .logo {
+            width: 36px;
+            height: 36px;
+            border-radius: 10px;
+            background: linear-gradient(135deg, var(--brand), var(--brand2));
+            box-shadow: 0 0 20px rgba(56, 189, 248, 0.4);
+        }
+
+        .title {
+            display: flex;
+            flex-direction: column;
+            line-height: 1.1;
+        }
+
+        .title strong {
+            font-size: 14px
+        }
+
+        .title span {
+            font-size: 12px;
+            color: var(--muted);
+            margin-top: 3px
+        }
+
+        .top-actions {
+            margin-left: auto;
+            display: flex;
+            gap: 10px;
+            align-items: center;
+        }
+
+        .pill {
+            font-size: 12px;
+            color: var(--muted);
+            border: 1px solid var(--border);
+            padding: 6px 10px;
+            border-radius: 999px;
+            background: rgba(15, 23, 42, 0.6);
+        }
+
+        .btn {
+            border: none;
+            background: linear-gradient(135deg, var(--brand), var(--brand2));
+            color: #fff;
+            padding: 8px 12px;
+            border-radius: 10px;
+            font-size: 12px;
+            cursor: pointer;
+        }
+
+        .btn:disabled {
+            opacity: .6;
+            cursor: not-allowed
+        }
+
+        .chat {
+            flex: 1;
+            overflow: auto;
+            padding: 16px 14px 10px;
+            background: rgba(15, 23, 42, 0.3);
+        }
+
+        .dayline {
+            text-align: center;
+            color: var(--muted);
+            font-size: 12px;
+            margin: 6px 0 14px;
+        }
+
+        .msg {
+            display: flex;
+            gap: 10px;
+            margin: 10px 0;
+            align-items: flex-end;
+        }
+
+        .msg.user {
+            justify-content: flex-end
+        }
+
+        /* .msg 是横向 flex 容器。这里只让消息内容区伸缩，头像保持固定宽度；
+           flex: 1 让它占满剩余空间，min-width: 0 允许它在必要时收缩。若省略
+           min-width，浏览器可能按内容最小宽度撑开，导致文字逐字竖排。 */
+        .msg > div:not(.avatar) {
+            flex: 1;
+            min-width: 0;
+        }
+
+        .msg.user > div:not(.avatar) {
+            display: flex;
+            flex-direction: column;
+            align-items: flex-end;
+        }
+
+        .avatar {
+            width: 34px;
+            height: 34px;
+            border-radius: 10px;
+            background: rgba(56, 189, 248, 0.15);
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            font-size: 14px;
+            color: #94a3b8;
+            flex: 0 0 auto;
+        }
+
+        .avatar.bot {
+            background: linear-gradient(135deg, rgba(56, 189, 248, 0.2), rgba(129, 140, 248, 0.2))
+        }
+
+        .bubble {
+            max-width: min(720px, 76%);
+            display: inline-block;
+            border-radius: 14px;
+            padding: 10px 12px;
+            border: 1px solid var(--border);
+            background: var(--bubble-bot);
+            position: relative;
+            line-height: 1.55;
+            font-size: 14px;
+            white-space: pre-wrap;
+            overflow-wrap: break-word;
+            color: #e2e8f0;
+        }
+
+        .msg.user .bubble {
+            background: var(--bubble-user);
+            color: #fff;
+            border-color: transparent;
+        }
+
+        .meta {
+            font-size: 11px;
+            color: var(--muted);
+            margin-top: 6px;
+        }
+
+        .msg.user .meta {
+            color: rgba(255, 255, 255, .85)
+        }
+
+        details.progress {
+            margin-top: 8px;
+            border: 1px dashed rgba(56, 189, 248, 0.3);
+            border-radius: 12px;
+            padding: 8px 10px;
+            background: rgba(15, 23, 42, 0.4);
+        }
+
+        details.progress summary {
+            cursor: pointer;
+            user-select: none;
+            color: var(--muted);
+            font-size: 12px;
+        }
+
+        .progress ul {
+            margin: 8px 0 0 18px;
+            padding: 0
+        }
+
+        .progress li {
+            margin: 4px 0;
+            font-size: 12px;
+            color: #94a3b8
+        }
+
+        .answer-images {
+            margin-top: 10px;
+            display: flex;
+            flex-direction: column;
+            gap: 10px;
+        }
+
+        .answer-images img {
+            display: block;
+            max-width: min(100%, 600px);
+            max-height: 600px;
+            width: auto;
+            height: auto;
+            border-radius: 12px;
+            border: 1px solid var(--border);
+            box-shadow: 0 10px 24px rgba(0, 0, 0, 0.3);
+            background: rgba(15, 23, 42, 0.6);
+        }
+
+        .answer-images a {
+            font-size: 12px;
+            color: var(--muted);
+            text-decoration: none;
+            word-break: break-all;
+        }
+
+        .typing {
+            display: inline-flex;
+            gap: 6px;
+            align-items: center;
+        }
+
+        .dot {
+            width: 7px;
+            height: 7px;
+            border-radius: 50%;
+            background: #38bdf8;
+            animation: bounce 1.2s infinite ease-in-out;
+        }
+
+        .dot:nth-child(2) {
+            animation-delay: .15s
+        }
+
+        .dot:nth-child(3) {
+            animation-delay: .3s
+        }
+
+        @keyframes bounce {
+            0%, 80%, 100% {
+                transform: translateY(0);
+                opacity: .6
+            }
+            40% {
+                transform: translateY(-5px);
+                opacity: 1
+            }
+        }
+
+        .composer {
+            border-top: 1px solid var(--border);
+            padding: 12px 14px;
+            display: flex;
+            gap: 10px;
+            align-items: flex-end;
+            background: rgba(15, 23, 42, 0.5);
+        }
+
+        textarea {
+            flex: 1;
+            resize: none;
+            min-height: 44px;
+            max-height: 140px;
+            padding: 10px 12px;
+            border-radius: 12px;
+            border: 1px solid var(--border);
+            outline: none;
+            font-size: 14px;
+            line-height: 1.5;
+            background: rgba(15, 23, 42, 0.6);
+            color: #e2e8f0;
+        }
+
+        textarea:focus {
+            border-color: rgba(56, 189, 248, 0.6);
+            box-shadow: 0 0 0 3px rgba(56, 189, 248, 0.15)
+        }
+
+        textarea::placeholder {
+            color: #64748b
+        }
+
+        .send {
+            width: 88px;
+            height: 44px;
+            border: none;
+            border-radius: 12px;
+            cursor: pointer;
+            font-size: 14px;
+            color: #fff;
+            background: linear-gradient(135deg, var(--brand), var(--brand2));
+            box-shadow: 0 0 15px rgba(56, 189, 248, 0.3);
+        }
+
+        .send:disabled {
+            opacity: .6;
+            cursor: not-allowed
+        }
+
+        .hint {
+            padding: 0 14px 12px;
+            color: var(--muted);
+            font-size: 12px;
+            background: transparent;
+        }
+
+        .kbd {
+            font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+            border: 1px solid var(--border);
+            padding: 1px 6px;
+            border-radius: 6px;
+            background: rgba(15, 23, 42, 0.6);
+            color: #94a3b8;
+        }
+    </style>
+</head>
+<body>
+<div class="app">
+    <div class="topbar">
+        <div class="brand">
+            <div class="logo">
+                <svg width="100%" height="100%" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
+                    <rect x="2.5" y="4" width="19" height="16" rx="3" fill="white"/>
+                    <circle cx="12" cy="1.8" r="1.4" fill="white"/>
+                    <rect x="11.6" y="1.8" width="0.8" height="2.2" fill="white"/>
+                    <circle cx="8" cy="10" r="1.3" fill="#38bdf8"/>
+                    <circle cx="16" cy="10" r="1.3" fill="#38bdf8"/>
+                    <rect x="7.2" y="14.2" width="9.6" height="1.6" rx="0.8" fill="#38bdf8"/>
+                </svg>
+            </div>
+            <div class="title">
+                <strong>掌柜智库</strong>
+                <span id="subTitle">在线 · 可查询知识库与联网信息</span>
+            </div>
+        </div>
+        <div class="top-actions">
+            <span class="pill" id="apiPill">API: 未连接</span>
+            <button class="btn" id="btnClear">清空对话</button>
+        </div>
+    </div>
+
+    <div class="chat" id="chat">
+        <div class="dayline">今天</div>
+        <div class="msg bot">
+            <div class="avatar bot">🤖</div>
+            <div>
+                <div class="bubble">你好，我是掌柜智库客服。你可以直接提问，我会在“阶段进度”里展示处理过程。</div>
+                <div class="meta">提示：可以问“如何使用万用表测量电压？”</div>
+            </div>
+        </div>
+    </div>
+
+    <div class="composer">
+        <textarea id="input" placeholder="请输入问题（Enter 发送，Shift+Enter 换行）"></textarea>
+        <button class="send" id="send">发送</button>
+    </div>
+    <div class="hint">快捷键：<span class="kbd">Enter</span> 发送，<span class="kbd">Shift</span>+<span
+            class="kbd">Enter</span> 换行
+    </div>
+</div>
+
+<script>
+
+    // 当前启用的地址写死为本地查询服务。下面被注释的表达式是另一种写法：
+    // 如果页面通过 http/https 打开，就使用 location 中的协议和主机；如果是用
+    // file:// 直接打开本地文件，则回退到 127.0.0.1:8001。需要时可自行切换。
+    // const API_BASE = `${location.protocol}//${location.host}`.includes('http') ? `${location.protocol}//${location.host}` : 'http://127.0.0.1:8001';
+    const API_BASE = ''
+    const chatEl = document.getElementById('chat');
+    const inputEl = document.getElementById('input');
+    const sendBtn = document.getElementById('send');
+    const btnClear = document.getElementById('btnClear');
+    const apiPill = document.getElementById('apiPill');
+
+    // localStorage 是浏览器提供的键值存储，刷新或关闭页面后数据仍会保留。
+    // 同一个 sessionId 对应同一段历史对话，服务端用它在 MongoDB 中分组消息。
+    let sessionId = localStorage.getItem('kb_session_id');
+
+    // 第一次打开页面时没有旧值，就生成一个带随机部分和时间部分的会话标识。
+    if (!sessionId) {
+        sessionId = 'sess-' + Math.random().toString(36).slice(2) + Date.now().toString(36);
+        // 保存到 localStorage，下一次打开页面时就能继续使用同一个会话。
+        localStorage.setItem('kb_session_id', sessionId);
+    }
+
+    // -------------------- 基础工具函数 --------------------
+    // scrollTop 是当前滚动位置，scrollHeight 是完整内容高度；
+    // 把前者设为后者，就会滚到聊天记录的最底部。
+    function scrollToBottom() {
+        chatEl.scrollTop = chatEl.scrollHeight;
+    }
+
+    // toLocaleTimeString 会按照指定地区生成时间，这里只保留小时和分钟。
+    function nowTime() {
+        const d = new Date();
+        return d.toLocaleTimeString('zh-CN', {hour: '2-digit', minute: '2-digit'});
+    }
+
+    // 后端使用秒级 Unix 时间戳；JavaScript 的 Date 使用毫秒，所以要乘 1000。
+    // Number(ts) 先确保值是数字；Invalid Date 的 getTime() 返回 NaN。
+    function formatTime(ts) {
+        if (!ts) return nowTime();
+        const d = new Date(Number(ts) * 1000);
+        if (Number.isNaN(d.getTime())) return nowTime();
+        return d.toLocaleTimeString('zh-CN', {hour: '2-digit', minute: '2-digit'});
+    }
+
+    // 把文本放入 innerHTML/模板字符串前，先把 HTML 特殊字符换成实体。
+    // 例如 "<" 会显示成文字而不是新标签，这称为 HTML 转义，可以降低 XSS 风险。
+    // replaceAll 返回新字符串；原 str 不会被就地修改。
+    function escapeHtml(str) {
+        return String(str)
+            .replaceAll('&', '&amp;')
+            .replaceAll('<', '&lt;')
+            .replaceAll('>', '&gt;')
+            .replaceAll('"', '&quot;')
+            .replaceAll("'", "&#039;");
+    }
+
+    // 先尝试用 URL 对象解析完整地址。它的 pathname 不含查询参数，因此
+    // /a.jpg?width=100 仍会被识别为图片。
+    function isImageUrl(url) {
+        try {
+            const u = new URL(url);
+            return /\.(png|jpe?g|gif|webp|bmp|svg)$/i.test(u.pathname);
+        } catch (e) {
+            // new URL 要求完整、合法的 URL；相对路径或带空格等非法字符会抛异常。
+            // 此时改用正则检查字符串中是否包含图片后缀，后面可以跟 ?、# 或结束。
+            return /\.(png|jpe?g|gif|webp|bmp|svg)(\?|#|$)/i.test(url || '');
+        }
+    }
+
+    // trim 去掉首尾空白，String(rawUrl || '') 同时处理 null/undefined 和数字等输入。
+    // 把空白字符替换成 %20，让 URL 能安全地放进 img.src 或 a.href。
+    function normalizeUrl(rawUrl) {
+        const s = String(rawUrl || '').trim();
+        if (!s) return '';
+        return s.replace(/\s/g, '%20');
+    }
+
+    // set 擅长判断“是否已经见过”，数组 out 负责保存第一次出现的顺序。
+    // Array.isArray 用来兼容调用方误传非数组的情况。
+    function dedupeKeepOrder(arr) {
+        const seen = new Set();
+        const out = [];
+        for (const x of (Array.isArray(arr) ? arr : [])) {
+            const v = String(x || '');
+            if (!v) continue;
+            if (seen.has(v)) continue;
+            seen.add(v);
+            out.push(v);
+        }
+        return out;
+    }
+
+    // 匹配以 http:// 或 https:// 开头、直到空白字符为止的片段。
+    // 这种写法覆盖面较广，但也会把紧挨 URL 的中英文标点一并匹配进来，
+    // 所以后面还需清洗首尾字符。
+    function extractUrlsLoose(text) {
+        const s = String(text || '');
+        // g 标志表示全局匹配；s.match 会返回所有匹配，没有结果时返回 null。
+        const regex = /(https?:\/\/[^\s]+)/g;
+        const matches = s.match(regex) || [];
+        const urls = [];
+
+        // 这两个箭头函数分别去掉 URL 末尾和开头的常见括号、引号、句号等标点。
+        const trimTailPunct = (u) => String(u || '').replace(/[)\]}'">，。,;；\]】）＞]+$/g, '');
+        const trimHeadPunct = (u) => String(u || '').replace(/^[<([{'"]+|^[＜（【\[]+/g, '');
+
+        for (const m of matches) {
+            let u = trimHeadPunct(trimTailPunct(m));
+            if (u) urls.push(u);
+        }
+        return dedupeKeepOrder(urls);
+    }
+
+    // 有些回答会在末尾单列一个图片区，并用【图片】或 [图片] 作为标记。
+    // 这里找出最后一个标记的下标 idx 和标记长度 len。正则带 g，exec 每次会
+    // 从上次匹配结束后继续，因此循环可以找到全部匹配。
+    function findLastImageMarkerIndex(raw) {
+        const s = String(raw || '');
+        // \s* 允许方括号内部出现空格，支持“【 图片 】”等写法。
+        const re = /【\s*图片\s*】|\[\s*图片\s*\]/g;
+        let m;
+        let lastIdx = -1;
+        let lastLen = 0;
+        while ((m = re.exec(s)) !== null) {
+            lastIdx = m.index;
+            lastLen = m[0].length;
+        }
+        return {idx: lastIdx, len: lastLen};
+    }
+
+    // 把答案拆成正文和图片地址。最后一个标记之前的文字保留为正文，
+    // 标记之后的内容逐行检查：以 http 开头的行可直接当 URL，否则用宽松提取。
+    function parseAnswerAndImages(text) {
+        const raw = String(text || '');
+        const {idx, len} = findLastImageMarkerIndex(raw);
+        if (idx === -1) return {text: raw, images: []};
+
+        const before = raw.slice(0, idx).trimEnd();
+        const after = raw.slice(idx + len).trim();
+        const urls = [];
+
+        // split 用换行拆成数组，map 去掉每行首尾空白，filter(Boolean) 过滤空行。
+        const lines = after.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+        for (const line of lines) {
+            if (line.startsWith('http://') || line.startsWith('https://')) {
+                urls.push(line);
+            } else {
+                // 兼容同一行包含多个 URL 的情况
+                const matches = extractUrlsLoose(line);
+                for (const u of matches) {
+                    urls.push(u);
+                }
+            }
+        }
+
+        // 只保留真正指向图片格式的链接，并用 seen 保持第一次出现的顺序。
+        const seen = new Set();
+        const images = [];
+        for (const u of urls) {
+            const normalized = normalizeUrl(u);
+            if (!isImageUrl(normalized)) continue;
+            if (seen.has(normalized)) continue;
+            seen.add(normalized);
+            images.push(normalized);
+        }
+        return {text: before, images};
+    }
+
+    // 渲染一段回答。文本会被放进 textContent，图片则创建 img 和 a 元素。
+    // 图片候选有三个来源：显式图片标记、后端 final.image_urls、正文中提取的地址；
+    // 最后用 Set 合并去重，所以不会因为多个来源包含同一 URL 而重复展示。
+    function renderAnswerWithImages(containerEl, answerText, candidateImageUrls) {
+        const {text, images: imagesFromBlock} = parseAnswerAndImages(answerText);
+        const candidates = Array.isArray(candidateImageUrls)
+            ? candidateImageUrls.map(normalizeUrl).filter(isImageUrl)
+            : [];
+        const hasBlockImages = imagesFromBlock && imagesFromBlock.length > 0;
+
+        // 即使回答正文没有写图片标记，只要正文里出现图片 URL，也把它找出来。
+        const looseImages = extractUrlsLoose(answerText).map(normalizeUrl).filter(isImageUrl);
+
+        // shouldShow 只是在计算“是否有图片”，后面的实际图片集合仍然按三种来源构造；
+        // 这个变量当前没有参与判断，属于保留但未使用的中间结果。
+        const shouldShow = hasBlockImages || (candidates.length > 0) || (looseImages.length > 0);
+
+        // 这里不是单选优先级，而是取并集：三类 URL 都进入同一个 Set。
+        // Set 构造时按插入顺序保存，因此第一次出现的地址排在前面。
+        const allImages = new Set([
+            ...(hasBlockImages ? imagesFromBlock : []),
+            ...candidates,
+            ...looseImages
+        ]);
+        const images = Array.from(allImages);
+
+        containerEl.textContent = '';
+
+        if ((text || '').trim().length > 0) {
+            // 正文可能包含 Markdown 符号，但 textContent 会按纯文本显示，
+            // 不会把它当作 HTML 标签执行。
+            const textEl = document.createElement('div');
+            textEl.className = 'answer-text';
+            textEl.textContent = text;
+            containerEl.appendChild(textEl);
+        } else {
+            const textEl = document.createElement('div');
+            textEl.className = 'answer-text';
+            textEl.textContent = '（已完成，但未返回答案）';
+            containerEl.appendChild(textEl);
+        }
+
+        if (images && images.length > 0) {
+            const imgWrap = document.createElement('div');
+            imgWrap.className = 'answer-images';
+            for (const url of images) {
+                const safeUrl = normalizeUrl(url);
+                // loading="lazy" 让图片接近可视区域时才加载；error 回调隐藏加载失败的图片。
+                const img = document.createElement('img');
+                img.loading = 'lazy';
+                img.src = safeUrl;
+                img.alt = '参考图片';
+                img.referrerPolicy = 'no-referrer';
+                img.addEventListener('error', () => {
+                    img.style.display = 'none';
+                });
+                imgWrap.appendChild(img);
+
+                // 图片下方同时提供可点击链接，用户可以在新标签页打开原地址。
+                // noopener 和 noreferrer 用于限制新页面通过 window.opener 访问原页面。
+                const link = document.createElement('a');
+                link.href = safeUrl;
+                link.target = '_blank';
+                link.rel = 'noopener noreferrer';
+                link.textContent = url;
+                imgWrap.appendChild(link);
+            }
+            containerEl.appendChild(imgWrap);
+        }
+    }
+
+    // -------------------- 消息 DOM 渲染 --------------------
+    // 为实时发送的用户消息创建 DOM。insertAdjacentHTML 的 beforeend 表示
+    // 插到 chatEl 已有子元素之后；escapeHtml 避免消息文本被当成 HTML 执行。
+    function addUserMsg(text) {
+        const html = `
+        <div class="msg user">
+          <div>
+            <div class="bubble">${escapeHtml(text)}</div>
+            <div class="meta">${nowTime()}</div>
+          </div>
+          <div class="avatar">我</div>
+        </div>
+      `;
+        chatEl.insertAdjacentHTML('beforeend', html);
+        scrollToBottom();
+    }
+
+    // 与 addUserMsg 相同，但时间来自历史记录，而不是当前时间。
+    function addUserMsgWithTime(text, ts) {
+        const html = `
+        <div class="msg user">
+          <div>
+            <div class="bubble">${escapeHtml(text)}</div>
+            <div class="meta">${formatTime(ts)}</div>
+          </div>
+          <div class="avatar">我</div>
+        </div>
+      `;
+        chatEl.insertAdjacentHTML('beforeend', html);
+        scrollToBottom();
+    }
+
+    // 历史记录中的机器人消息可能带图片。先插入空的 .answer 容器，再通过
+    // renderAnswerWithImages 填入正文和图片，避免把历史内容直接拼进 HTML。
+    function addBotMsgWithTime(text, ts, imageUrls) {
+        const id = 'bot-his-' + Math.random().toString(36).slice(2);
+        const html = `
+        <div class="msg bot" id="${id}">
+          <div class="avatar bot">🤖</div>
+          <div>
+            <div class="bubble"><div class="answer"></div></div>
+            <div class="meta">${formatTime(ts)}</div>
+          </div>
+        </div>
+      `;
+        chatEl.insertAdjacentHTML('beforeend', html);
+        const el = document.getElementById(id);
+        if (el) {
+            const answerEl = el.querySelector('.answer');
+            renderAnswerWithImages(answerEl, text || '', imageUrls || []);
+        }
+        scrollToBottom();
+    }
+
+    // 用户刚发送问题、答案尚未到达时，先插入打字动画和空的进度面板。
+    // 返回值是整条 bot 消息的 DOM 元素，后续事件都只更新这个元素内部。
+    function addBotMsgSkeleton() {
+        const id = 'bot-' + Math.random().toString(36).slice(2);
+        const html = `
+        <div class="msg bot" id="${id}">
+          <div class="avatar bot">🤖</div>
+          <div style="min-width: 180px;">
+            <div class="bubble">
+              <span class="typing"><span class="dot"></span><span class="dot"></span><span class="dot"></span></span>
+              <details class="progress" open>
+                <summary>阶段进度（等待中）</summary>
+                <ul></ul>
+              </details>
+            </div>
+            <div class="meta">${nowTime()}</div>
+          </div>
+        </div>
+      `;
+        chatEl.insertAdjacentHTML('beforeend', html);
+        scrollToBottom();
+        return document.getElementById(id);
+    }
+
+    // 根据 progress 事件携带的 done_list、running_list 和 status 重绘进度列表。
+    // 用数组保存“已完成/进行中”两段，再用展开运算符拼成一个 lines 数组。
+    function renderProgress(botMsgEl, doneList, runningList, status) {
+        const details = botMsgEl.querySelector('details.progress');
+        const summary = details.querySelector('summary');
+        const ul = details.querySelector('ul');
+        const done = Array.isArray(doneList) ? doneList : [];
+        const running = Array.isArray(runningList) ? runningList : [];
+        const totalDone = done.length;
+        const totalRun = running.length;
+
+        // statusMap 把后端英文状态映射为页面显示的中文。
+        const statusMap = {
+            'processing': '处理中',
+            'completed': '已完成',
+            'failed': '失败',
+            'pending': '等待中',
+        };
+        const displayStatus = statusMap[status] || status || 'unknown';
+
+        summary.textContent = `阶段进度（已完成${totalDone}，进行中${totalRun}，状态：${displayStatus}）`;
+
+        const lines = [
+            ...done.map(x => `✅ ${x}`),
+            ...running.map(x => `⏳ ${x}`)
+        ];
+        ul.innerHTML = '';
+        if (lines.length === 0) {
+            // 初始 pending 阶段还没有节点，给用户一个“暂无进度”的占位。
+            ul.insertAdjacentHTML('beforeend', '<li>暂无进度</li>');
+        } else {
+            // 每行仍先 escapeHtml 再拼成 HTML，避免节点文字中的特殊字符破坏结构。
+            for (const line of lines) {
+                ul.insertAdjacentHTML('beforeend', `<li>${escapeHtml(line)}</li>`);
+            }
+        }
+    }
+
+    // -------------------- 后端接口调用 --------------------
+    // 发送最简单的 GET /health。只要 HTTP 响应成功，就把顶部标签改为已连接；
+    // fetch 网络失败或 !res.ok 抛出的异常会被 catch，并显示未连接。
+    async function apiHealth(){
+      try{
+        const res = await fetch(`${API_BASE}/health`);
+        if(!res.ok) throw new Error('health not ok');
+        apiPill.textContent = `API: 已连接`;
+      }catch(e){
+        apiPill.textContent = `API: 未连接`;
+      }
+    }
+
+    // 页面启动时加载当前 session 的历史。
+    // 后端返回的 items 已按时间升序，因此按顺序调用 add... 就会从旧到新显示。
+    async function loadHistory() {
+        try {
+            const res = await fetch(`${API_BASE}/history/${sessionId}`);
+            if (!res.ok) return;
+            const data = await res.json();
+            const items = Array.isArray(data.items) ? data.items : [];
+            if (items.length === 0) return;
+            // querySelectorAll 返回所有 .msg；下标 0 是欢迎消息，保留它，
+            // 从下标 1 开始 remove，清掉可能存在的旧消息。
+            const nodes = Array.from(chatEl.querySelectorAll('.msg'));
+            for (let i = 1; i < nodes.length; i++) nodes[i].remove();
+            for (const item of items) {
+                // 当前渲染只区分 user 和“非 user”；非 user 都按机器人消息显示。
+                if (item.role === 'user') {
+                    addUserMsgWithTime(item.text || '', item.ts);
+                } else {
+                    addBotMsgWithTime(item.text || '', item.ts, item.image_urls || []);
+                }
+            }
+            scrollToBottom();
+        } catch (_) {
+            // 历史加载失败不影响用户继续提问，所以这里静默忽略异常。
+        }
+    }
+
+    // 向 /query 发送 JSON。fetch 的两个关键请求头/字段是：
+    // Content-Type: application/json，以及 JSON.stringify 后的请求体。
+    // response.ok 为 false 时，res.text() 能读取服务端返回的错误正文。
+    async function submitQuery(text) {
+        const res = await fetch(`${API_BASE}/query`, {
+            method: 'POST',
+            headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({
+                query: text,
+                session_id: sessionId
+            })
+        });
+        if (!res.ok) {
+            const msg = await res.text();
+            throw new Error(msg || '请求失败');
+        }
+        return await res.json();
+    }
+
+    // 一次发送包括：显示用户消息和等待骨架、提交问题、建立 SSE 连接。
+    // SSE 的四种事件分别在后面的 addEventListener 中处理；EventSource 不需要
+    // 浏览器主动轮询，服务端每写一个事件，对应监听器就会被调用一次。
+    async function onSend() {
+        // trim 会去掉首尾空白；空文本不提交。
+        const text = (inputEl.value || '').trim();
+        if (!text) return;
+        inputEl.value = '';
+        addUserMsg(text);
+        const botMsgEl = addBotMsgSkeleton();
+        // 请求完成前禁用发送按钮，避免连续点击产生多个并发回答。
+        sendBtn.disabled = true;
+
+        try {
+            // submitQuery 返回 Promise；await 得到解析后的 {task_id, msg}。
+            const data = await submitQuery(text);
+
+            // 在等待检索进度时，先显示一个 pending 状态。
+            renderProgress(botMsgEl, [], [], 'pending');
+
+            const {task_id} = data;
+
+            // 创建 .answer 容器，放在气泡内最前面。后续 delta/final 都在这里渲染。
+            const bubble = botMsgEl.querySelector('.bubble');
+            let answerEl = bubble.querySelector('.answer');
+            if (!answerEl) {
+                answerEl = document.createElement('div');
+                answerEl.className = 'answer';
+                bubble.insertBefore(answerEl, bubble.firstChild);
+            }
+
+            // EventSource 会发起一个长期请求并自动解析 SSE 格式。
+            // 这里监听的是 event 名，不是 HTTP 路径；后端返回 event: progress
+            // 时，就触发 es.addEventListener('progress', ...)。
+            const es = new EventSource(`${API_BASE}/stream/${task_id}`);
+            // rawAnswerText 累积所有 delta，供中途渲染和 final 缺失时兜底。
+            let rawAnswerText = '';
+
+            es.addEventListener('progress', (e) => {
+                try {
+                    // SSE 的 data 字段本身是一段字符串，需要 JSON.parse 才能取字段。
+                    const d = JSON.parse(e.data || '{}');
+                    renderProgress(botMsgEl, d.done_list, d.running_list, d.status);
+                    // progress 已完成时可以提前移除打字动画并恢复按钮。
+                    // 但 SSE 连接仍然等待 final；只有 final/error 才会关闭连接。
+                    if (d && d.status === 'completed') {
+                        const typing = botMsgEl.querySelector('.typing');
+                        if (typing) typing.remove();
+                        sendBtn.disabled = false;
+                    }
+                } catch (_) {
+                }
+            });
+
+            es.addEventListener('delta', (e) => {
+                try {
+                    const d = JSON.parse(e.data || '{}');
+                    const delta = d.delta || '';
+                    if (delta) {
+                        // 后端每次只发送新增文本，所以前端必须自己拼接完整内容。
+                        rawAnswerText += delta;
+                        // 每次收到增量都重新渲染，让用户看到文字逐步出现；
+                        // 此时还没有 final.image_urls，图片只能从正文 URL 中提取。
+                        renderAnswerWithImages(answerEl, rawAnswerText, []);
+                        scrollToBottom();
+                    }
+                } catch (_) {
+                }
+            });
+
+            es.addEventListener('final', (e) => {
+
+                // final 表示本条 SSE 输出结束，先移除“正在输入”的动画。
+                const typing = botMsgEl.querySelector('.typing');
+                if (typing) typing.remove();
+
+                // final 与最后一条 progress 是两次入队，前端收到它们的时间可能
+                // 交换。为保证界面一致，这里把剩余 ⏳ 行直接改成 ✅。
+                const details = botMsgEl.querySelector('details.progress');
+                if (details) {
+                    const ul = details.querySelector('ul');
+                    if (ul) {
+                        const lis = ul.querySelectorAll('li');
+                        lis.forEach(li => {
+                            if (li.textContent.includes('⏳')) {
+                                li.textContent = li.textContent.replace('⏳', '✅');
+                            }
+                        });
+                    }
+                    // 用当前列表项总数更新摘要，并把状态显示为已完成。
+                    const summary = details.querySelector('summary');
+                    if (summary) {
+                        const totalDone = details.querySelectorAll('li').length;
+                        summary.textContent = `阶段进度（已完成${totalDone}，进行中0，状态：已完成）`;
+                    }
+                    // 移除 open 属性，details 会自动折叠。
+                    details.removeAttribute('open');
+                }
+
+                try {
+                    const d = JSON.parse(e.data || '{}');
+                    // 直接回复分支会在 final.answer 中携带整段文字；
+                    // RAG 分支没有这个字段，因此回退到 delta 拼接结果。
+                    const finalText = (d && typeof d.answer === 'string' && d.answer.trim().length > 0) ? d.answer : (rawAnswerText || answerEl.textContent || '');
+                    renderAnswerWithImages(answerEl, finalText, d.image_urls || []);
+                } catch (_) {
+                }
+                // close() 会主动关闭 SSE 连接，避免浏览器继续等待新事件。
+                es.close();
+                sendBtn.disabled = false;
+            });
+
+            es.addEventListener('error', (e) => {
+                // 这个回调既可能由后端发送 event:error 触发，也可能由网络断开、
+                // HTTP 连接失败触发；后者没有 e.data 字段，所以需要检查。
+                const typing = botMsgEl.querySelector('.typing');
+                if (typing) typing.remove();
+                const progress = botMsgEl.querySelector('details.progress');
+                if (progress) progress.removeAttribute('open');
+
+                try {
+                    // 服务端自定义 error 事件把原因放在 JSON 的 error 字段；
+                    // 浏览器连接错误没有 data，改用固定提示。
+                    const msg = e && e.data ? (JSON.parse(e.data).error || 'SSE 连接中断/失败') : 'SSE 连接中断/失败';
+                    rawAnswerText += `\n\n（错误：${msg}）`;
+                    renderAnswerWithImages(answerEl, rawAnswerText, []);
+                } catch (_) {
+                    // 如果 e.data 不是合法 JSON，同样展示通用错误，不再向外抛异常。
+                    rawAnswerText += `\n\n（错误：SSE 连接中断/失败）`;
+                    renderAnswerWithImages(answerEl, rawAnswerText, []);
+                }
+                es.close();
+                sendBtn.disabled = false;
+            });
+        } catch (e) {
+            // 这里的 catch 主要处理 POST /query 或创建 EventSource 之前的异常。
+            // 保留已有进度面板，将气泡内容替换成清楚的请求失败信息。
+            const bubble = botMsgEl.querySelector('.bubble');
+            const progress = botMsgEl.querySelector('details.progress');
+            const typing = botMsgEl.querySelector('.typing');
+            if (typing) typing.remove();
+            bubble.innerHTML = `请求失败：${escapeHtml(e.message || e)}\n\n` + progress.outerHTML;
+            sendBtn.disabled = false;
+        }
+    }
+
+    sendBtn.addEventListener('click', onSend);
+    // Enter 发送，Shift+Enter 不拦截，因此 textarea 可以正常换行。
+    // preventDefault 会取消输入框插入换行的小默认行为。
+    inputEl.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' && !e.shiftKey) {
+            e.preventDefault();
+            onSend();
+        }
+    });
+    btnClear.addEventListener('click', async () => {
+        // confirm 返回 true/false；用户取消时直接结束回调。
+        if (!confirm('确定要清空当前会话的历史记录吗？这将无法恢复。')) return;
+
+        try {
+            const res = await fetch(`${API_BASE}/history/${sessionId}`, {method: 'DELETE'});
+            if (!res.ok) {
+                console.error("Failed to clear history backend, status:", res.status);
+                alert('服务端清空失败，仅清空本地显示');
+            }
+        } catch (e) {
+            // 网络错误同样只影响服务端历史，后面仍会清理当前页面中的消息。
+            console.error("Failed to clear history backend", e);
+            alert('服务端清空失败，仅清空本地显示');
+        }
+
+        // querySelectorAll 的结果是静态 NodeList，先转成 Array 再遍历删除。
+        // 下标 0 的欢迎消息保留，其余消息全部移除。
+        const nodes = Array.from(chatEl.querySelectorAll('.msg'));
+        for (let i = 1; i < nodes.length; i++) nodes[i].remove();
+        scrollToBottom();
+    });
+
+    // 页面加载后立即探活和加载历史。setTimeout 延迟 200ms 再把焦点放到输入框，
+    // 是为了等页面布局和历史消息渲染基本完成。
+    apiHealth();
+    loadHistory();
+    setTimeout(() => inputEl.focus(), 200);
+
+    // ============================================================================
+    // 【总结】
+    // 1. 页面发送问题时先用普通 POST 获取 task_id，再用 EventSource 长连接接收
+    //    后台任务产生的事件。两种接口分别解决“提交任务”和“持续接收结果”。
+    // 2. sessionId 存在 localStorage 中，用于跨页面刷新恢复同一段会话；后端会按
+    //    这个 id 读取和保存 MongoDB 历史。
+    // 3. progress 更新进度；delta 是文本增量，需要前端追加到 rawAnswerText；
+    //    final 优先使用完整 answer，没有时使用已拼接文本，并附带 image_urls。
+    // 4. final 可能早于最后一条 progress 到达，因此前端主动把残留的 ⏳ 改成 ✅，
+    //    防止界面永久停在“进行中”。
+    // 5. 图片来自显式【图片】区、后端 image_urls 和正文 URL 三路，最后用 Set 取
+    //    并集去重。清空对话则先请求 DELETE，再删除页面中除欢迎语外的消息。
+    // ============================================================================
+</script>
+</body>
+</html>
+
+

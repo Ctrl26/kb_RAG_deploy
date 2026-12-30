@@ -1,0 +1,56 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>掌柜智库</title>
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        body {
+            font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif;
+            min-height: 100vh;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+        }
+        .wrap { text-align: center; color: #fff; }
+        h1 { font-size: 42px; margin-bottom: 12px; letter-spacing: 2px; }
+        p { font-size: 16px; opacity: .85; margin-bottom: 48px; }
+        .cards { display: flex; gap: 32px; justify-content: center; flex-wrap: wrap; }
+        .card {
+            display: block;
+            width: 220px;
+            padding: 36px 20px;
+            background: rgba(255,255,255,.95);
+            border-radius: 18px;
+            color: #333;
+            text-decoration: none;
+            box-shadow: 0 12px 30px rgba(0,0,0,.18);
+            transition: transform .2s, box-shadow .2s;
+        }
+        .card:hover { transform: translateY(-6px); box-shadow: 0 18px 40px rgba(0,0,0,.28); }
+        .card .icon { font-size: 44px; margin-bottom: 16px; }
+        .card .title { font-size: 20px; font-weight: 600; margin-bottom: 8px; }
+        .card .desc { font-size: 13px; color: #888; line-height: 1.6; }
+    </style>
+</head>
+<body>
+    <div class="wrap">
+        <h1>掌柜智库</h1>
+        <p>本地化 RAG 知识库问答系统</p>
+        <div class="cards">
+            <a class="card" href="/chat.html">
+                <div class="icon">💬</div>
+                <div class="title">知识问答</div>
+                <div class="desc">与知识库对话，获取带引用和图片的智能回答</div>
+            </a>
+            <a class="card" href="/import.html">
+                <div class="icon">📥</div>
+                <div class="title">文件导入</div>
+                <div class="desc">上传 PDF 说明书，解析并入库到知识库</div>
+            </a>
+        </div>
+    </div>
+</body>
+</html>

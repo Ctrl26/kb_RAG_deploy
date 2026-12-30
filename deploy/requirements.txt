@@ -1,0 +1,30 @@
+# 应用运行依赖（第三步：前端 + 两个 FastAPI）
+# 注意：本地不再加载 LLM / bge 模型，全部走 HTTP 服务，所以不需要 torch / flagembedding / modelscope / transformers
+fastapi
+uvicorn
+python-multipart
+starlette
+pydantic
+
+# 配置
+python-dotenv
+colorlog
+
+# LangChain / LangGraph（应用逻辑）
+langchain
+langchain-openai
+langchain-text-splitters
+langgraph
+
+# LLM / 视觉 / 联网搜索调用
+openai
+dashscope
+openai-agents
+
+# 数据库 / 对象存储客户端（不需要 [model]，Milvus 只用核心客户端）
+pymilvus>=2.4,<3
+pymongo
+minio
+
+# 标准依赖
+httpx

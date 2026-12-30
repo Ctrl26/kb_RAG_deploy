@@ -1,0 +1,29 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>Title</title>
+</head>
+<body>
+    <h2>我爱杨幂</h2>
+    <p>我爱杨幂我爱杨幂我爱杨幂我爱杨幂我爱杨幂</p>
+    <button id="btn">点击发送请求</button>
+
+
+
+    <script>
+        // 这里面就是写js代码的位置
+        // 前端基于事件做事情按照下面步子
+        // 事件分三要素：事件源、事件类型、事件回调
+        const btn = document.getElementById("btn")
+        btn.onclick = async function(){
+            // 回调函数，不是自己调的函数
+            // 当事件发生后，这个函数就会自动调用，浏览器内核在调用
+            // 写事件发生的处理逻辑，我要发请求
+            const resp = await fetch("http://localhost:8000/getdata")
+            const data = await resp.json()
+            console.log(data)
+        }
+    </script>
+</body>
+</html>

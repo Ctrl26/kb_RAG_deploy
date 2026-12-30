@@ -1,0 +1,744 @@
+<!--
+  知识库文件导入页面
+
+  这个页面只负责浏览器中的交互；实际导入工作由
+  atguigu/web/service/import_service.py 中的 FastAPI 服务完成，默认地址是
+  http://127.0.0.1:8000。
+
+  页面流程：
+  1. 用户拖入或选择 PDF/Markdown 文件；
+  2. JavaScript 用 FormData 把文件 POST 到 /upload；
+  3. 后端立即返回 task_id，真正的导入图在后台执行；
+  4. 页面每 1.5 秒请求 GET /status/{taskId}；
+  5. 根据返回的 status、done_list、running_list、durations 更新卡片。
+
+  JavaScript 基础提示：
+  - const 声明不会被重新赋值的变量；
+  - async/await 让异步网络请求看起来像按顺序执行，但不会阻塞整个浏览器；
+  - fetch 发起 HTTP 请求，返回的响应需要再调用 json() 解析；
+  - setInterval 定时重复执行函数，任务结束后用 clearInterval 停止。
+-->
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>文件导入服务</title>
+    <style>
+        body {
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            margin: 0;
+            padding: 20px;
+            display: flex;
+            justify-content: center;
+            min-height: 100vh;
+            /* 用多层渐变叠加深色背景；background-size 的 40px 值形成细网格。 */
+            background-color: #0f172a;
+            background-image: radial-gradient(circle at 15% 50%, rgba(56, 189, 248, 0.08) 0%, transparent 50%),
+            radial-gradient(circle at 85% 30%, rgba(129, 140, 248, 0.08) 0%, transparent 50%),
+            linear-gradient(to right, rgba(255, 255, 255, 0.02) 1px, transparent 1px),
+            linear-gradient(to bottom, rgba(255, 255, 255, 0.02) 1px, transparent 1px);
+            background-size: 100% 100%, 100% 100%, 40px 40px, 40px 40px;
+        }
+
+        .container {
+            width: 100%;
+            max-width: 800px;
+            background: rgba(30, 41, 59, 0.7);
+            backdrop-filter: blur(10px);
+            -webkit-backdrop-filter: blur(10px);
+            padding: 30px;
+            border-radius: 16px;
+            border: 1px solid rgba(255, 255, 255, 0.1);
+            box-shadow: 0 25px 50px -12px rgba(0, 0, 0, 0.5);
+            color: #e2e8f0;
+        }
+
+        h1 {
+            color: #f8fafc;
+            text-align: center;
+            margin-bottom: 30px;
+            font-weight: 600;
+            letter-spacing: 1px;
+            text-shadow: 0 0 20px rgba(56, 189, 248, 0.4);
+        }
+
+        .upload-area {
+            border: 2px dashed rgba(56, 189, 248, 0.4);
+            background: rgba(15, 23, 42, 0.4);
+            border-radius: 12px;
+            padding: 40px;
+            text-align: center;
+            cursor: pointer;
+            transition: all 0.3s ease;
+            margin-bottom: 20px;
+            position: relative;
+            overflow: hidden;
+        }
+
+        .upload-area:hover {
+            border-color: #38bdf8;
+            background: rgba(56, 189, 248, 0.05);
+            box-shadow: inset 0 0 20px rgba(56, 189, 248, 0.1);
+        }
+
+        .upload-icon {
+            font-size: 48px;
+            margin-bottom: 15px;
+            filter: drop-shadow(0 0 10px rgba(56, 189, 248, 0.5));
+        }
+
+        .upload-text {
+            color: #94a3b8;
+            font-size: 16px;
+        }
+
+        .file-input {
+            display: none;
+        }
+
+        .file-list {
+            margin-top: 30px;
+            display: flex;
+            flex-direction: column;
+            gap: 15px;
+        }
+
+        .file-item {
+            background: rgba(15, 23, 42, 0.6);
+            border: 1px solid rgba(255, 255, 255, 0.05);
+            border-radius: 12px;
+            padding: 20px;
+            display: flex;
+            justify-content: space-between;
+            align-items: flex-start;
+            transition: transform 0.2s ease, box-shadow 0.2s ease;
+        }
+
+        .file-item:hover {
+            transform: translateY(-2px);
+            box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.3);
+            border-color: rgba(56, 189, 248, 0.3);
+        }
+
+        .file-info {
+            display: flex;
+            flex-direction: column;
+            flex: 1;
+            margin-right: 20px;
+        }
+
+        .file-header {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            margin-bottom: 12px;
+        }
+
+        .file-name {
+            font-weight: 600;
+            color: #f1f5f9;
+            font-size: 16px;
+        }
+
+        .file-size {
+            font-size: 13px;
+            color: #64748b;
+        }
+
+        .status-badge {
+            padding: 6px 14px;
+            border-radius: 20px;
+            font-size: 13px;
+            font-weight: 600;
+            color: white;
+            min-width: 80px;
+            text-align: center;
+            letter-spacing: 0.5px;
+            box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.1);
+        }
+
+        .status-uploading {
+            background: linear-gradient(135deg, #f59e0b, #d97706);
+        }
+
+        .status-processing {
+            background: linear-gradient(135deg, #3b82f6, #2563eb);
+        }
+
+        .status-completed {
+            background: linear-gradient(135deg, #10b981, #059669);
+        }
+
+        .status-error {
+            background: linear-gradient(135deg, #ef4444, #dc2626);
+        }
+
+        .progress-wrapper {
+            margin-top: 8px;
+            display: none;
+        }
+
+        .progress-bar-container {
+            width: 100%;
+            height: 6px;
+            background-color: rgba(15, 23, 42, 0.8);
+            border-radius: 3px;
+            overflow: hidden;
+            box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.5);
+            position: relative;
+        }
+
+        .progress-bar {
+            height: 100%;
+            width: 0%;
+            border-radius: 3px;
+            transition: width 0.4s cubic-bezier(0.4, 0, 0.2, 1), background-color 0.4s;
+            position: relative;
+            overflow: hidden;
+        }
+
+        .progress-bar::after {
+            content: "";
+            position: absolute;
+            top: 0;
+            left: 0;
+            bottom: 0;
+            right: 0;
+            background: linear-gradient(
+                    90deg,
+                    rgba(255, 255, 255, 0) 0%,
+                    rgba(255, 255, 255, 0.2) 50%,
+                    rgba(255, 255, 255, 0) 100%
+            );
+            animation: shimmer 2s infinite;
+        }
+
+        @keyframes shimmer {
+            0% {
+                transform: translateX(-100%);
+            }
+            100% {
+                transform: translateX(100%);
+            }
+        }
+
+        .progress-text {
+            font-size: 12px;
+            color: #94a3b8;
+            margin-top: 6px;
+            text-align: right;
+            font-variant-numeric: tabular-nums;
+        }
+
+        .log-details {
+            margin-top: 15px;
+            font-size: 13px;
+            color: #cbd5e1;
+            background: linear-gradient(135deg, rgba(15, 23, 42, 0.6), rgba(30, 41, 59, 0.4));
+            border-radius: 12px;
+            padding: 16px 18px;
+            border: 1px solid rgba(56, 189, 248, 0.1);
+            box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.03);
+        }
+
+        .log-details summary {
+            cursor: pointer;
+            user-select: none;
+            color: #e2e8f0;
+            outline: none;
+            display: flex;
+            align-items: center;
+            font-weight: 600;
+            font-size: 13px;
+            letter-spacing: 0.3px;
+            padding-bottom: 10px;
+            border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+        }
+
+        .log-details[open] summary {
+            margin-bottom: 4px;
+        }
+
+        .log-details summary:hover {
+            color: #38bdf8;
+        }
+
+        .log-details summary::marker {
+            color: #475569;
+        }
+
+        .log-list {
+            margin: 8px 0 0 0;
+            padding: 0 0 0 20px;
+            list-style: none;
+            max-height: 200px;
+            overflow-y: auto;
+            position: relative;
+        }
+
+        /* ::before 伪元素在日志列表左侧绘制一条竖线，形成时间线效果。 */
+        .log-list::before {
+            content: "";
+            position: absolute;
+            left: 7px;
+            top: 8px;
+            bottom: 8px;
+            width: 2px;
+            background: linear-gradient(180deg, rgba(56, 189, 248, 0.3), rgba(16, 185, 129, 0.3));
+            border-radius: 1px;
+        }
+
+        .log-list::-webkit-scrollbar {
+            width: 6px;
+        }
+
+        .log-list::-webkit-scrollbar-track {
+            background: rgba(0, 0, 0, 0.1);
+            border-radius: 3px;
+        }
+
+        .log-list::-webkit-scrollbar-thumb {
+            background: rgba(255, 255, 255, 0.1);
+            border-radius: 3px;
+        }
+
+        .log-list::-webkit-scrollbar-thumb:hover {
+            background: rgba(255, 255, 255, 0.2);
+        }
+
+        .log-list li {
+            margin: 0;
+            padding: 10px 12px;
+            line-height: 1.5;
+            display: flex;
+            align-items: center;
+            position: relative;
+            border-radius: 8px;
+            transition: background 0.2s ease;
+        }
+
+        .log-list li:hover {
+            background: rgba(255, 255, 255, 0.03);
+        }
+
+        /* 每条日志自己的 ::before 伪元素，是时间线上的圆点。 */
+        .log-list li::before {
+            content: "";
+            position: absolute;
+            left: -17px;
+            width: 10px;
+            height: 10px;
+            border-radius: 50%;
+            border: 2px solid #334155;
+            background: #1e293b;
+            box-shadow: 0 0 0 3px rgba(15, 23, 42, 0.8);
+            z-index: 1;
+        }
+
+        .log-done {
+            color: #d1fae5;
+        }
+
+        .log-done::before {
+            background: #10b981 !important;
+            border-color: #10b981 !important;
+            box-shadow: 0 0 8px rgba(16, 185, 129, 0.4), 0 0 0 3px rgba(15, 23, 42, 0.8) !important;
+        }
+
+        .log-duration {
+            margin-left: auto;
+            font-size: 12px;
+            color: #67e8f9;
+            background: rgba(56, 189, 248, 0.08);
+            border: 1px solid rgba(56, 189, 248, 0.2);
+            padding: 2px 12px;
+            border-radius: 12px;
+            white-space: nowrap;
+            font-weight: 600;
+            letter-spacing: 0.5px;
+            font-variant-numeric: tabular-nums;
+            flex-shrink: 0;
+        }
+
+        .log-running {
+            color: #bae6fd;
+            animation: pulseText 2s infinite;
+        }
+
+        .log-running::before {
+            background: #3b82f6 !important;
+            border-color: #3b82f6 !important;
+            box-shadow: 0 0 8px rgba(59, 130, 246, 0.5), 0 0 0 3px rgba(15, 23, 42, 0.8) !important;
+            animation: pulseNode 2s infinite !important;
+        }
+
+        @keyframes pulseText {
+            0%, 100% {
+                opacity: 1;
+            }
+            50% {
+                opacity: 0.7;
+            }
+        }
+
+        @keyframes pulseNode {
+            0%, 100% {
+                box-shadow: 0 0 8px rgba(59, 130, 246, 0.5), 0 0 0 3px rgba(15, 23, 42, 0.8);
+            }
+            50% {
+                box-shadow: 0 0 14px rgba(59, 130, 246, 0.8), 0 0 0 3px rgba(15, 23, 42, 0.8);
+            }
+        }
+
+        @keyframes spin {
+            100% {
+                transform: rotate(360deg);
+            }
+        }
+    </style>
+</head>
+<body>
+
+<div class="container">
+    <h1>📄 知识库文件导入</h1>
+
+    <div class="upload-area" id="dropZone" onclick="document.getElementById('fileInput').click()">
+        <div class="upload-icon">☁️</div>
+        <div class="upload-text">点击或拖拽文件到此处 (PDF/MD)</div>
+        <input type="file" id="fileInput" class="file-input"  accept=".pdf,.md">
+    </div>
+
+    <div id="fileList" class="file-list">
+    </div>
+</div>
+
+<script>
+    // 取得页面中已经存在的三个元素。之后拿到的是 DOM 对象，可以监听事件、
+    // 修改样式或向其中插入新内容。
+    const dropZone = document.getElementById('dropZone');
+    const fileInput = document.getElementById('fileInput');
+    const fileList = document.getElementById('fileList');
+
+    // 导入服务地址。页面和接口不在同一个端口时，浏览器必须向完整 URL 发请求；
+    // 修改后端端口后，也要同步修改这里的字符串。
+    const API_BASE = '';
+
+    // dragover 在文件被拖到区域上方时持续触发。preventDefault 会阻止浏览器执行
+    // 默认动作（例如直接打开文件），然后页面才能把这里当作拖放目标。
+    dropZone.addEventListener('dragover', (e) => {
+        e.preventDefault();
+        dropZone.style.borderColor = '#38bdf8';
+        dropZone.style.background = 'rgba(56, 189, 248, 0.1)';
+    });
+
+    dropZone.addEventListener('dragleave', (e) => {
+        e.preventDefault();
+        // 把内联样式设为空字符串，让元素重新使用样式表中的颜色。
+        dropZone.style.borderColor = '';
+        dropZone.style.background = '';
+    });
+
+    dropZone.addEventListener('drop', (e) => {
+        e.preventDefault();
+        dropZone.style.borderColor = '';
+        dropZone.style.background = '';
+        // drop 事件中包含用户放下的文件集合，FileList 通过 dataTransfer.files 取得。
+        handleFiles(e.dataTransfer.files);
+    });
+
+    // 点击上传区时，页面 HTML 已通过 onclick 触发隐藏的 fileInput；
+    // change 事件表示用户真正选完文件后，e.target.files 才包含选中的文件。
+    fileInput.addEventListener('change', (e) => {
+        handleFiles(e.target.files);
+    });
+
+    // FileList 不是数组，所以先用 Array.from 转成数组，再用 forEach 对每个 File
+    // 调用 uploadFile。每个文件会创建自己的进度卡片。
+    function handleFiles(files) {
+        Array.from(files).forEach(uploadFile);
+    }
+
+    // 更新进度条的视觉状态。百分比先限制在 0 到 100 之间，避免异常输入让
+    // CSS 宽度超出容器；不同进度区间使用不同颜色。
+    function updateProgressUI(wrapper, percentage) {
+        const bar = wrapper.querySelector('.progress-bar');
+        const text = wrapper.querySelector('.progress-text');
+
+        const safePercentage = Math.min(Math.max(percentage, 0), 100);
+
+        bar.style.width = safePercentage + '%';
+        text.textContent = Math.round(safePercentage) + '%';
+
+        if (safePercentage >= 100) {
+            bar.style.background = 'linear-gradient(90deg, #10b981, #34d399)';
+        } else if (safePercentage < 10) {
+            bar.style.background = 'linear-gradient(90deg, #f59e0b, #fbbf24)';
+        } else {
+            bar.style.background = 'linear-gradient(90deg, #3b82f6, #60a5fa)';
+        }
+    }
+
+    // 上传一个文件并按三个步骤推进：
+    // 1. 在页面上插入进度卡片；
+    // 2. 构造 FormData，用 fetch 发送 POST /upload；
+    // 3. 从响应取得 task_id，启动 pollStatus 轮询。
+    async function uploadFile(file) {
+        // 文件名转成小写后再判断后缀，避免 .PDF 和 .pdf 被当成不同类型。
+        const isPDF = file.name.toLowerCase().endsWith('.pdf');
+        // totalNodes 包含后端的 upload_file 虚拟节点。
+        // PDF：upload_file + 7 个图节点（其中多一个 node_pdf_to_md）= 8；
+        // MD：跳过 node_pdf_to_md，upload_file + 6 个图节点 = 7。
+        // 如果后端增加或删除节点，这里要和节点数量一起修改。
+        const totalNodes = isPDF ? 8 : 7;
+
+        // 随机生成一段短字符串作为 DOM id，让每张文件卡片能够单独查询。
+        const id = 'file-' + Math.random().toString(36).substr(2, 8);
+        // 模板字符串用反引号包围，${...} 会把表达式结果填进 HTML 文本。
+        const html = `
+            <div class="file-item" id="${id}">
+                <div class="file-info">
+                    <div class="file-header">
+                        <span class="file-name">${file.name}</span>
+                        <span class="file-size">${(file.size / 1024).toFixed(2)} KB</span>
+                    </div>
+                    <div class="progress-wrapper">
+                        <div class="progress-bar-container">
+                            <div class="progress-bar"></div>
+                        </div>
+                        <div class="progress-text">0%</div>
+                    </div>
+                    <details class="log-details" open>
+                        <summary>准备上传...</summary>
+                        <ul class="log-list"></ul>
+                    </details>
+                </div>
+                <div class="status-badge status-uploading">上传中...</div>
+            </div>
+        `;
+        // afterbegin 表示把新卡片插到文件列表的第一个位置，最新上传的文件显示在最上面。
+        fileList.insertAdjacentHTML('afterbegin', html);
+
+        // 从刚插入的卡片中找到需要动态更新的子元素。
+        const itemEl = document.getElementById(id);
+        const statusBadge = itemEl.querySelector('.status-badge');
+        const progressWrapper = itemEl.querySelector('.progress-wrapper');
+        const logListEl = itemEl.querySelector('.log-list');
+
+        // FormData 可以表示 multipart/form-data 请求体，浏览器会把 File 的二进制
+        // 内容一并编码。键名 "file" 必须与后端 upload_file 的参数名一致。
+        const formData = new FormData();
+        formData.append('file', file);
+
+        try {
+            progressWrapper.style.display = 'block';
+
+            // 上传本身相当于 1 个节点的工作量。除以 totalNodes 后得到这一阶段
+            // 应占的总进度；除以 8 约为 12.5%，除以 7 约为 14.3%。
+            const uploadPercentage = (1 / totalNodes) * 100;
+            // 请求还没完成时先不显示超过 10%，等后端返回 task_id 后再更新到实际值。
+            updateProgressUI(progressWrapper, Math.min(uploadPercentage, 10));
+
+            // createElement 创建新的列表项，appendChild 再把它插入父元素。
+            const initialLog = document.createElement('li');
+            initialLog.textContent = "开始上传文件...";
+            initialLog.className = "log-running";
+            logListEl.appendChild(initialLog);
+
+            // await 会等待 Promise 完成。这里必须等 HTTP 响应回来，才能读取 task_id。
+            const response = await fetch(`${API_BASE}/upload`, {
+                method: 'POST',
+                body: formData
+            });
+
+            // fetch 默认不会因 HTTP 4xx/5xx 自动进入 catch，需要检查 response.ok。
+            if (!response.ok) throw new Error('Upload failed');
+
+            // response.json() 也返回 Promise，因此还要 await；它读取的是 JSON 响应体。
+            const result = await response.json();
+            console.log(result)
+            const taskId = result.task_id;
+
+            updateProgressUI(progressWrapper, uploadPercentage);
+            statusBadge.textContent = '处理中';
+            statusBadge.className = 'status-badge status-processing';
+
+            // 把这个文件自己的 DOM 元素和 totalNodes 传给轮询函数，后续状态只更新
+            // 对应卡片。函数内部会启动定时器，本身不会等待整个导入完成才返回。
+            pollStatus(taskId, itemEl, totalNodes);
+
+        } catch (error) {
+            // 网络失败、非 2xx 响应或 JSON 解析失败都会进入这里。
+            console.error(error);
+            statusBadge.textContent = '上传失败';
+            statusBadge.className = 'status-badge status-error';
+            updateProgressUI(progressWrapper, 0);
+
+            const errLog = document.createElement('li');
+            errLog.textContent = "❌ 网络请求失败或服务器异常";
+            errLog.style.color = "#ef4444";
+            logListEl.appendChild(errLog);
+        }
+    }
+
+    function normalizeLogText(text) {
+        // 保证传给 textContent 的值是字符串；textContent 不会把内容当作 HTML 解析。
+        if (typeof text !== 'string') return String(text);
+        return text;
+    }
+
+    // 把秒数格式化成便于阅读的文本：小于一分钟显示 12.3s，否则显示 1m5s。
+    function formatDuration(seconds) {
+        if (seconds < 60) {
+            return seconds.toFixed(1) + 's';
+        }
+        const mins = Math.floor(seconds / 60);
+        const secs = (seconds % 60).toFixed(0);
+        return `${mins}m${secs}s`;
+    }
+
+    // 根据后端状态渲染已完成和进行中的节点，并估算进度条百分比。
+    // 参数中的 totalNodes 是文件总阶段数；durations 是“节点名 -> 秒数”的映射。
+    function renderLogsAndCalculateProgress(itemEl, doneList, runningList, totalNodes, durations) {
+        const logSummary = itemEl.querySelector('.log-details summary');
+        const logListEl = itemEl.querySelector('.log-list');
+
+        const done = Array.isArray(doneList) ? doneList : [];
+        const running = Array.isArray(runningList) ? runningList : [];
+        const durationMap = durations || {};
+
+        // 每个完成节点占 1/totalNodes。若还有节点正在运行，额外加半个节点的权重，
+        // 让用户看到进度仍在变化，但不会把未完成的节点算成完整一步。
+        let currentPercentage = (done.length / totalNodes) * 100;
+
+        if (running.length > 0) {
+            currentPercentage += (0.5 / totalNodes) * 100;
+        }
+
+        if (currentPercentage >= 100) {
+            // 在最终 completed 状态到达前，即使节点列表已让公式达到 100，
+            // 也先封顶为 95，避免页面提前显示成功。
+            currentPercentage = 95;
+        }
+
+        // for...in 遍历 durationMap 的键；这里把所有节点的耗时累加起来。
+        let totalDuration = 0;
+        for (const key in durationMap) {
+            totalDuration += durationMap[key];
+        }
+        const totalDurationText = totalDuration > 0 ? ` | 总耗时: ${formatDuration(totalDuration)}` : '';
+
+        // 更新折叠面板标题，让用户即使没展开列表也能看到汇总。
+        logSummary.textContent = `📋 运行日志 (已完成: ${done.length}, 进行中: ${running.length}, 共 ${totalNodes} 步${totalDurationText})`;
+
+        logListEl.innerHTML = '';
+
+        for (const item of done) {
+            // upload_file 是上传阶段的虚拟节点，这里不在步骤日志里重复展示。
+            if (item === 'upload_file') continue;
+
+            const li = document.createElement('li');
+            const nameSpan = document.createElement('span');
+            nameSpan.textContent = `${normalizeLogText(item)} 节点执行完成`;
+            li.appendChild(nameSpan);
+
+            // durationMap[item] 不存在时结果是 undefined；只有存在耗时才创建标签。
+            if (durationMap[item] !== undefined) {
+                const durationSpan = document.createElement('span');
+                durationSpan.className = 'log-duration';
+                durationSpan.textContent = formatDuration(durationMap[item]);
+                li.appendChild(durationSpan);
+            }
+
+            li.className = 'log-done';
+            logListEl.appendChild(li);
+        }
+
+        for (const item of running) {
+            const li = document.createElement('li');
+            li.textContent = `正在处理 ${normalizeLogText(item)} 节点...`;
+            li.className = 'log-running';
+            logListEl.appendChild(li);
+        }
+
+        logListEl.scrollTop = logListEl.scrollHeight;
+
+        return currentPercentage;
+    }
+
+    // 启动定时轮询。setInterval 每隔 1500 毫秒调用一次 async 回调。
+    // completed 或 failed 时设置 stopped 并清除定时器；临时网络错误只记日志，
+    // 下一轮仍会继续请求。
+    function pollStatus(taskId, itemEl, totalNodes) {
+        const statusBadge = itemEl.querySelector('.status-badge');
+        const progressWrapper = itemEl.querySelector('.progress-wrapper');
+        const logDetails = itemEl.querySelector('.log-details');
+        let stopped = false;
+
+        const interval = setInterval(async () => {
+            if (stopped) return;
+
+            try {
+                const res = await fetch(`${API_BASE}/status/${taskId}`);
+                if (!res.ok) throw new Error('Status request failed');
+
+                const data = await res.json();
+
+                if (stopped) return;
+
+                // 把后端当前快照渲染到这张卡片上，并取得估算出的当前进度。
+                const calculatedPercentage = renderLogsAndCalculateProgress(itemEl, data.done_list, data.running_list, totalNodes, data.durations);
+
+                if (data.status === 'completed') {
+                    // 任务已结束：停止定时器，避免之后继续发送状态请求。
+                    stopped = true;
+                    clearInterval(interval);
+                    statusBadge.textContent = '已完成';
+                    statusBadge.className = 'status-badge status-completed';
+                    updateProgressUI(progressWrapper, 100);
+
+                    setTimeout(() => {
+                        // 成功一秒钟后自动收起日志，让页面更简洁。
+                        logDetails.open = false;
+                    }, 1000);
+
+                } else if (data.status === 'failed') {
+                    // 失败时也停止轮询，并追加一条明确的错误日志。
+                    stopped = true;
+                    clearInterval(interval);
+                    statusBadge.textContent = '失败';
+                    statusBadge.className = 'status-badge status-error';
+
+                    const logListEl = itemEl.querySelector('.log-list');
+                    const errLog = document.createElement('li');
+                    errLog.textContent = "❌ 工作流执行失败中止";
+                    errLog.style.color = "#ef4444";
+                    logListEl.appendChild(errLog);
+
+                } else if (data.status === 'processing') {
+                    // 只有仍在处理时才用估算值更新进度条。
+                    updateProgressUI(progressWrapper, calculatedPercentage);
+                }
+            } catch (e) {
+                // 请求异常不立即停止，给临时网络波动一次恢复机会。
+                console.error('Polling error', e);
+            }
+        }, 1500);
+    }
+    // ============================================================================
+    // 【总结】
+    // 1. 浏览器负责让用户选择文件、显示卡片和进度；实际导入由 FastAPI 接收文件，
+    //    再由 BackgroundTasks 在后台执行 LangGraph。
+    // 2. fetch 的 POST 请求成功只表示任务已经提交，并不表示文档已经导入完成；
+    //    所以响应拿到 task_id 后，还要用 GET /status/{taskId} 持续查询状态。
+    // 3. 进度由前端估算：每个完成节点占一步，进行中额外加半步，未结束时最高显示
+    //    95%；收到 completed 后才直接显示 100%。
+    // 4. totalNodes 必须和后端节点数量保持一致。当前包含 upload_file 虚拟节点后，
+    //    PDF 共 8 步，Markdown 因跳过 node_pdf_to_md 共 7 步。
+    // 5. setInterval 会反复执行回调，所以在 completed/failed 分支中必须同时设置
+    //    stopped 并调用 clearInterval，避免请求在任务结束后仍然继续。
+    // ============================================================================
+</script>
+
+</body>
+</html>

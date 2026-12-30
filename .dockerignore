@@ -1,0 +1,13 @@
+.git
+.idea
+.venv
+.workbuddy
+__pycache__/
+*.pyc
+*.pyo
+*.log
+.env
+eval/
+src/
+uv.lock
+pyproject.toml

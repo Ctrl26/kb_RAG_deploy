@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>Title</title>
+</head>
+<body>
+    <button id="btn">点击发送请求</button>
+
+    <script>
+        // todo 1、客户前端发ajax请求要发邮件并携带session_id，服务端直接回复收到，制造邮件开始
+        const btn = document.getElementById("btn")
+
+        btn.onclick = async function (){
+            const res = await fetch("http://localhost:8000/sse01?session_id=123456")
+            const data = await res.json()
+            console.log(data)
+
+        // 一旦拿到数据就可以建立sse长连接
+        // todo 3、客户端想直接拿到造的邮件内容，造一个拿一个，那么客户端需要去发送订阅sse请求（本质发个请求长连接）
+            const es = new EventSource("http://localhost:8000/handlesse?session_id=123456")
+
+            es.onmessage = function (e){
+                // e被前端称作叫事件对象，它是浏览器在调用回调函数的时候，会把这个事情触发的时候所有的信息封装成一个对象，传递给第一个形参
+                console.log(e.data)
+                if(e.data === "None"){
+                    console.log(111)
+                    es.close()
+                }
+            }
+        }
+
+
+
+    </script>
+
+</body>
+</html>
